@@ -60,6 +60,8 @@ For a compact GitHub profile/README tech stack card, use the `stack-card` preset
 
 ```bash
 npx wirepulse repo . -o docs/stack.svg --preset stack-card
+# Skip monorepo workspace detection and render a single-package diagram:
+npx wirepulse repo . -o docs/architecture.svg --no-workspaces
 ```
 
 ---
@@ -103,6 +105,8 @@ Convert an existing Mermaid `flowchart` **or** a `docker-compose.yml` / `compose
 # Convert Mermaid (.mmd) or Docker Compose (.yml/.yaml) → editable .wp
 npx wirepulse import architecture.mmd -o architecture.wp
 npx wirepulse import compose.yaml -o stack.wp
+# Fail with exit code 1 (without writing .wp) if any construct would be lost:
+npx wirepulse import compose.yaml -o stack.wp --strict
 
 # Or compile a Mermaid file straight into an animated zero-JS SVG!
 npx wirepulse build architecture.mmd -o docs/architecture.svg

@@ -90,7 +90,13 @@ function detectCore(deps, pyText, goText, rustText) {
     return found;
 }
 /** Classify one workspace package with the same client -> CLI -> core precedence. */
-function detectPackageKind(deps, bin) {
+function detectPackageKind(deps, bin, opts) {
+    const uiLibs = ["react", "react-dom", "vue", "svelte"];
+    if (opts?.group === "packages" &&
+        hasAny(deps, uiLibs) &&
+        !(opts.runtimeDeps && hasAny(opts.runtimeDeps, uiLibs))) {
+        return { kind: "UI Library", icon: "layers" };
+    }
     const client = detectClient(deps, deps.has("@tauri-apps/api"));
     if (client)
         return { kind: client.label, icon: client.icon };
@@ -376,13 +382,14 @@ function generateMonorepoSource(snapshot, preset) {
     const used = new Set();
     const nodes = kept.map((pkg) => {
         const group = workspaceGroupOf(pkg.dir);
-        const deps = new Set(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).map((k) => k.toLowerCase()));
+        const runtimeDeps = new Set(Object.keys(pkg.dependencies ?? {}).map((k) => k.toLowerCase()));
+        const deps = new Set(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies }).map((k) => k.toLowerCase()));
         return {
             pkg,
             group,
             id: toNodeId(pkg.name, used),
             color: WORKSPACE_GROUPS.find((g) => g.id === group).color,
-            ...detectPackageKind(deps, pkg.bin),
+            ...detectPackageKind(deps, pkg.bin, { group, runtimeDeps }),
         };
     });
     const byPkg = new Map(nodes.map((n) => [n.pkg, n]));

@@ -2,6 +2,15 @@
 
 All notable changes to `wirepulse` will be documented in this file.
 
+## [0.6.1] - 2026-12-25
+
+### Fixed
+- **Monorepo UI Library Classification (`src/repo-analyzer.ts`):** Workspace packages under `packages/*` or `libs/*` that list React, Vue, or Svelte only in `peerDependencies` / `devDependencies` (not runtime `dependencies`) are now labeled `UI Library` with the `layers` icon instead of `React SPA` / `Vue App`.
+
+### Changed
+- **Docs:** Added brief CLI examples for `wirepulse repo --no-workspaces` and `wirepulse import --strict` in `README.md`.
+- **Automated OIDC Releases:** Added `.github/workflows/release.yml` for zero-secret publishing to npm (Trusted Publishing with `--provenance`) and the Official MCP Registry (`github-oidc`).
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

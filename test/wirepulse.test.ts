@@ -1222,4 +1222,18 @@ services:
     assert.ok(estimateTextWidth(cut, SUB_PX) <= 120);
     assert.ok(estimateTextWidth(cut.slice(0, -1) + "a…", SUB_PX) > 120);
   });
+
+  it("classifies peer/dev-only UI packages under packages/* as UI Library", () => {
+    const workspacePackages = [
+      pkg("apps/web", "@acme/web", { dependencies: { next: "^15.0.0", react: "^19.0.0", "@acme/ui": "workspace:*" } }),
+      pkg("packages/ui", "@acme/ui", {
+        peerDependencies: { react: "^19.0.0" },
+        devDependencies: { react: "^19.0.0", vite: "^6.0.0" },
+      }),
+    ];
+    const wp = generateWirepulseFromSnapshot({ name: "ui-mono", files: [], workspacePackages });
+    assert.match(wp, /node ui "@acme\/ui" sub="UI Library" icon=layers/);
+    assert.doesNotMatch(wp, /node ui .*React SPA/);
+    clean(wp);
+  });
 });
