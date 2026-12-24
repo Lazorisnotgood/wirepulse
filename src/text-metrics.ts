@@ -43,15 +43,22 @@ export function estimateTextWidth(text: string, fontPx: number, bold = false): n
 }
 
 export function truncateToWidth(text: string, maxPx: number, fontPx: number, bold = false): string {
-  if (estimateTextWidth(text, fontPx, bold) <= maxPx) return text;
+  const scale = fontPx * (bold ? 1.06 : 1);
   const chars = Array.from(text.normalize("NFC"));
-  let out = "…";
-  while (chars.length > 0) {
-    chars.pop();
-    out = `${chars.join("").trimEnd()}…`;
-    if (estimateTextWidth(out, fontPx, bold) <= maxPx) break;
+  let totalEm = 0;
+  for (const ch of chars) totalEm += charEm(ch);
+  if (Math.ceil(totalEm * scale) <= maxPx) return text;
+
+  const ellipsisEm = charEm("…");
+  let em = 0;
+  let kept = "";
+  for (const ch of chars) {
+    const nextEm = em + charEm(ch);
+    if (Math.ceil((nextEm + ellipsisEm) * scale) > maxPx) break;
+    em = nextEm;
+    kept += ch;
   }
-  return out;
+  return `${kept.trimEnd()}…`;
 }
 
 export function wrapLabel(

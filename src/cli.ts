@@ -312,7 +312,7 @@ async function main(): Promise<void> {
         console.error(`${fmt("31", "Error:")} Directory not found and not a valid owner/repo: ${target}`);
         process.exit(1);
       }
-      wpSource = generateWirepulseFromSnapshot(await buildLocalSnapshot(dirPath), { preset, workspaces });
+      wpSource = generateWirepulseFromSnapshot(await buildLocalSnapshot(dirPath, { workspaces }), { preset, workspaces });
       label = path.basename(dirPath);
     }
 

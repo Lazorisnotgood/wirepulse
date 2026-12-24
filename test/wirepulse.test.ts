@@ -1170,4 +1170,56 @@ describe("Monorepo workspaces (v0.6.0)", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("warns on inline depends_on mappings in Docker Compose", () => {
+    const yaml = `
+services:
+  api:
+    image: node:22
+    depends_on:
+      db: { condition: service_healthy }
+  db:
+    image: postgres:16
+`;
+    const { warnings } = convertComposeWithWarnings(yaml);
+    assert.ok(warnings.some((w) => w.line === 6 && /Inline `depends_on` options for `db`/.test(w.message)));
+  });
+
+  it("detects root package.json and workspaces past the 600-entry tree slice", async () => {
+    const manifests: Record<string, string> = {};
+    for (let i = 0; i < 610; i++) {
+      manifests[`assets/f${String(i).padStart(4, "0")}.txt`] = "";
+    }
+    manifests["package.json"] = JSON.stringify({ name: "huge-mono", workspaces: ["apps/*", "packages/*"] });
+    manifests["apps/web/package.json"] = JSON.stringify({ name: "@acme/web", dependencies: { "@acme/ui": "workspace:*" } });
+    manifests["packages/ui/package.json"] = JSON.stringify({ name: "@acme/ui" });
+    const gh = fakeGitHub(manifests);
+    const { source } = await analyzeGitHubRepo("acme/huge-mono", { fetchImpl: gh.fetchImpl });
+    assert.match(source, /group apps "Applications"/);
+    assert.match(source, /group packages "Packages"/);
+    assert.match(source, /web -> ui "uses"/);
+    clean(source);
+  });
+
+  it("skips local workspace collection when workspaces: false", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wirepulse-nows-"));
+    try {
+      for (const name of ["web", "ui"]) {
+        fs.mkdirSync(path.join(dir, "packages", name), { recursive: true });
+        fs.writeFileSync(path.join(dir, "packages", name, "package.json"), JSON.stringify({ name }));
+      }
+      const snapshot = await buildLocalSnapshot(dir, { workspaces: false });
+      assert.equal(snapshot.workspacePackages, undefined);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("truncates very long strings within maxPx in a single pass", () => {
+    const huge = "a".repeat(2000);
+    const cut = truncateToWidth(huge, 120, SUB_PX);
+    assert.ok(cut.endsWith("…"));
+    assert.ok(estimateTextWidth(cut, SUB_PX) <= 120);
+    assert.ok(estimateTextWidth(cut.slice(0, -1) + "a…", SUB_PX) > 120);
+  });
 });

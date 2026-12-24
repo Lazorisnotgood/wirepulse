@@ -250,9 +250,13 @@ export function parseDockerCompose(
               add(stripQuotes(listMatch[1]));
               continue;
             }
-            const mapMatch = /^([A-Za-z0-9_.-]+)\s*:/.exec(clean);
+            const mapMatch = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(clean);
             if (mapMatch) {
               add(mapMatch[1]);
+              const rest = mapMatch[2].trim();
+              if (section === "depends_on" && rest && !/^&\S+$/.test(rest)) {
+                warn(`Inline \`depends_on\` options for \`${mapMatch[1]}\` are not represented in the diagram`);
+              }
               continue;
             }
           }

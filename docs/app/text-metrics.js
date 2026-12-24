@@ -39,17 +39,24 @@ export function estimateTextWidth(text, fontPx, bold = false) {
     return Math.ceil(em * fontPx * (bold ? 1.06 : 1));
 }
 export function truncateToWidth(text, maxPx, fontPx, bold = false) {
-    if (estimateTextWidth(text, fontPx, bold) <= maxPx)
-        return text;
+    const scale = fontPx * (bold ? 1.06 : 1);
     const chars = Array.from(text.normalize("NFC"));
-    let out = "…";
-    while (chars.length > 0) {
-        chars.pop();
-        out = `${chars.join("").trimEnd()}…`;
-        if (estimateTextWidth(out, fontPx, bold) <= maxPx)
+    let totalEm = 0;
+    for (const ch of chars)
+        totalEm += charEm(ch);
+    if (Math.ceil(totalEm * scale) <= maxPx)
+        return text;
+    const ellipsisEm = charEm("…");
+    let em = 0;
+    let kept = "";
+    for (const ch of chars) {
+        const nextEm = em + charEm(ch);
+        if (Math.ceil((nextEm + ellipsisEm) * scale) > maxPx)
             break;
+        em = nextEm;
+        kept += ch;
     }
-    return out;
+    return `${kept.trimEnd()}…`;
 }
 export function wrapLabel(text, maxPx, fontPx, bold = false, maxLines = 2) {
     const fits = (s) => estimateTextWidth(s.trim(), fontPx, bold) <= maxPx;

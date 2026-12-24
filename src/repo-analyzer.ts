@@ -618,7 +618,7 @@ export async function analyzeGitHubRepo(
     // Non-fatal; continue with manifests
   }
 
-  const lowerSet = new Set(files.map((f) => f.toLowerCase()));
+  const lowerSet = new Set(allFiles.map((f) => f.toLowerCase()));
   const [pkgRaw, reqRaw, goRaw, cargoRaw, composeRaw] = await Promise.all([
     lowerSet.size === 0 || lowerSet.has("package.json")
       ? fetchRawFile(fetchFn, ref.owner, ref.repo, branch, "package.json")
