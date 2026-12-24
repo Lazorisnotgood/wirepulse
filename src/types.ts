@@ -90,6 +90,8 @@ export interface LayoutNode {
   y: number;
   width: number;
   height: number;
+  titleLines?: string[];
+  subLine?: string;
 }
 
 export interface LayoutGroup {
@@ -120,6 +122,8 @@ export interface LayoutResult {
   nodes: LayoutNode[];
   groups: LayoutGroup[];
   edges: LayoutEdge[];
+  stepX?: number;
+  stepY?: number;
 }
 
 export interface RenderOptions {

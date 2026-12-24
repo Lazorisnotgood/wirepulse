@@ -19,6 +19,7 @@ const browserModules = [
   "renderer.js",
   "repo-analyzer.js",
   "templates.js",
+  "text-metrics.js",
   "themes.js",
   "types.js",
   "validator.js",

@@ -23,6 +23,13 @@ import {
   updateNodeGridInSource,
   validateSvg,
 } from "../src/index.js";
+import {
+  estimateTextWidth,
+  measureNode,
+  SUB_PX,
+  truncateToWidth,
+  wrapLabel,
+} from "../src/text-metrics.js";
 
 describe("parseDiagram (DSL & JSON)", () => {
   it("parses headers, groups, nodes, edges, and bidirectional arrows", () => {
@@ -706,5 +713,144 @@ networks:
     const compiled = compileDiagram(wp);
     assert.equal(compiled.errors.length, 0);
     assert.equal(compiled.validation.githubSafe, true);
+  });
+});
+
+describe("text metrics & dynamic node sizing", () => {
+  const single = (label: string, extra = "") => {
+    const { spec } = parseDiagram(`node a "${label}" ${extra}`);
+    return { node: layoutDiagram(spec).nodes[0], svg: renderSvg(spec) };
+  };
+
+  it("keeps the previous geometry for short labels", () => {
+    const { node, svg } = single("API", 'sub="Node"');
+    assert.equal(node.width, 204);
+    assert.equal(node.height, 76);
+    assert.equal(node.titleLines?.length, 1);
+    assert.ok(svg.includes(`y="${node.y + 34}" class="wp-node-title"`));
+    assert.ok(svg.includes(`y="${node.y + 52}" class="wp-node-sub"`));
+    assert.ok(svg.includes(`y="${node.y + 17}" width="40"`));
+    assert.ok(single("API").svg.includes(`y="${node.y + 43}" class="wp-node-title"`));
+  });
+
+  it("widens the card for a medium title without truncating it", () => {
+    const { node } = single("Authentication Service");
+    assert.ok(node.width > 204 && node.width <= 280);
+    assert.deepEqual(node.titleLines, ["Authentication Service"]);
+    assert.equal(node.height, 76);
+  });
+
+  it("wraps a long title onto two lines at a hyphen", () => {
+    const { node, svg } = single("payments-reconciliation-worker");
+    assert.equal(node.width, 280);
+    assert.equal(node.height, 93);
+    assert.deepEqual(node.titleLines, ["payments-reconciliation-", "worker"]);
+    assert.ok(svg.includes(`y="${node.y + 39}" class="wp-node-title"`));
+    assert.ok(svg.includes(`y="${node.y + 56}" class="wp-node-title"`));
+    assert.ok(!svg.includes("<tspan"));
+    assert.ok(!svg.includes("…"));
+  });
+
+  it("ellipsizes the second line of a very long title", () => {
+    const { node } = single("extraordinarily verbose service name ".repeat(4).trim());
+    assert.equal(node.width, 280);
+    assert.equal(node.titleLines?.length, 2);
+    assert.ok(node.titleLines![1].endsWith("…"));
+  });
+
+  it("wraps snake_case names at underscores", () => {
+    const { node } = single("snake_case_very_long_service_name");
+    assert.equal(node.titleLines?.length, 2);
+    assert.ok(node.titleLines![0].endsWith("_"));
+    assert.equal(node.titleLines!.join(""), "snake_case_very_long_service_name");
+  });
+
+  it("handles empty, unbreakable, and astral-plane text", () => {
+    assert.deepEqual(wrapLabel("", 200, 13.5), [""]);
+    const lines = wrapLabel("x".repeat(80), 200, 13.5);
+    assert.equal(lines.length, 2);
+    assert.ok(lines[1].endsWith("…"));
+    const cut = truncateToWidth("🚀".repeat(30), 100, SUB_PX);
+    assert.ok(cut.endsWith("…"));
+    assert.ok(estimateTextWidth(cut, SUB_PX) <= 100);
+    assert.equal(cut, `${"🚀".repeat(Array.from(cut).length - 1)}…`);
+  });
+
+  it("escapes XML after measuring the raw text", () => {
+    const { svg } = single("A & B <Gateway>");
+    assert.ok(svg.includes("&amp;"));
+    assert.ok(svg.includes("&lt;"));
+    assert.equal(validateSvg(svg).valid, true);
+  });
+
+  it("measures Turkish text deterministically", () => {
+    const label = "Ödeme İşleyici ğüşıöç";
+    const decomposed = measureNode({ label: label.normalize("NFD") });
+    assert.equal(decomposed.width, measureNode({ label }).width);
+    assert.equal(decomposed.height, 76);
+    assert.equal(validateSvg(single(label).svg).valid, true);
+  });
+
+  it("spaces mixed-width LR columns and anchors groups and edges to real widths", () => {
+    const { spec } = parseDiagram(`
+group g "Core" color=cyan
+node a "payments-reconciliation-worker" group=g
+node b "DB"
+a -> b
+`);
+    const layout = layoutDiagram(spec);
+    const [a, b] = layout.nodes;
+    assert.equal(a.width, 280);
+    assert.equal(b.width, 204);
+    assert.ok(a.x + a.width < b.x);
+    assert.ok(layout.groups[0].x < a.x);
+    assert.ok(layout.groups[0].x + layout.groups[0].width > a.x + a.width);
+    assert.equal(layout.edges[0].startX, a.x + a.width);
+  });
+
+  it("reserves 12px for the pulse indicator", () => {
+    const sublabel = "a sublabel that is far too long to fit inside one card";
+    const plain = measureNode({ label: "A", sublabel });
+    const pulsing = measureNode({ label: "A", sublabel, pulse: true });
+    assert.equal(plain.width, 280);
+    assert.equal(plain.subLine, truncateToWidth(sublabel, 200, SUB_PX));
+    assert.equal(pulsing.subLine, truncateToWidth(sublabel, 188, SUB_PX));
+  });
+
+  it("publishes the grid pitch on the SVG root", () => {
+    const { svg } = single("API");
+    assert.match(svg, /^<svg [^>]*data-wp-step-x="316" data-wp-step-y="128"/);
+    assert.equal(validateSvg(svg).valid, true);
+  });
+
+  it("handles empty diagrams without NaN or infinite grid steps", () => {
+    const { spec } = parseDiagram(`title "Empty"`);
+    const layout = layoutDiagram(spec);
+    assert.equal(layout.stepX, 316);
+    assert.equal(layout.stepY, 128);
+    const svg = renderSvg(spec);
+    assert.ok(!svg.includes("NaN") && !svg.includes("Infinity"));
+    assert.match(svg, /^<svg [^>]*data-wp-step-x="316" data-wp-step-y="128"/);
+    assert.equal(validateSvg(svg).valid, true);
+  });
+
+  it("spaces mixed-size TB rows and columns without overlap", () => {
+    const { spec } = parseDiagram(`
+direction: TB
+node a "payments-reconciliation-worker"
+node b "Authentication Service"
+node c "DB"
+a -> c
+b -> c
+`);
+    const layout = layoutDiagram(spec);
+    const [a, b, c] = layout.nodes;
+    assert.equal(a.height, 93);
+    assert.equal(a.width, 280);
+    assert.ok(b.width > 204 && b.width <= 280);
+    assert.ok(a.x + a.width < b.x || b.x + b.width < a.x);
+    assert.ok(a.y + a.height < c.y);
+    assert.ok(b.y + b.height < c.y);
+    assert.equal(validateSvg(renderSvg(spec)).valid, true);
   });
 });

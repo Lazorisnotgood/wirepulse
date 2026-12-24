@@ -814,8 +814,10 @@
 
             if (Math.abs(dx) < 35 && Math.abs(dy) < 25) return;
 
-            const deltaCol = Math.round(dx / 316);
-            const deltaRow = Math.round(dy / 128);
+            const stepX = Number(svgEl.getAttribute('data-wp-step-x')) || 316;
+            const stepY = Number(svgEl.getAttribute('data-wp-step-y')) || 128;
+            const deltaCol = Math.round(dx / stepX);
+            const deltaRow = Math.round(dy / stepY);
             if (deltaCol === 0 && deltaRow === 0) return;
 
             const nextCol = Math.max(0, origCol + deltaCol);
