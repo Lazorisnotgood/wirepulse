@@ -6,8 +6,8 @@ import { parseArgs } from "node:util";
 import {
   analyzeGitHubRepo,
   compileDiagram,
-  convertComposeToWirepulse,
-  convertMermaidToWirepulse,
+  convertComposeWithWarnings,
+  convertMermaidWithWarnings,
   extractSourceFromSvg,
   generateWirepulseFromSnapshot,
   isDockerComposeSource,
@@ -57,6 +57,7 @@ ${fmt("1", "OPTIONS")}
   -f, --file <path>       Attach a .wp file to Studio for live Ctrl+S saving
       --no-open           Do not auto-open browser when starting Studio
       --preset <name>     Repo output preset: architecture | stack-card (default: architecture)
+      --strict            \`import\`: exit 1 without writing if anything would be lost
       --template <id>     Template id for \`init\` (default: ai-agent-mcp)
   -v, --version           Show version
   -h, --help              Show this help
@@ -191,6 +192,7 @@ async function main(): Promise<void> {
         "no-open": { type: "boolean", default: false },
         preset: { type: "string" },
         template: { type: "string" },
+        strict: { type: "boolean", default: false },
         version: { type: "boolean", short: "v", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -376,13 +378,18 @@ async function main(): Promise<void> {
     const outWp = path.resolve(values.out || path.join(parsedName.dir, `${parsedName.name}.wp`));
     const raw = fs.readFileSync(resolvedInput, "utf8");
     const isCompose = /\.ya?ml$/i.test(parsedName.ext) || isDockerComposeSource(raw);
-    const wpSource = isCompose
-      ? convertComposeToWirepulse(raw, {
-          title: parsedName.name.replace(/[-_]+/g, " "),
-        })
-      : convertMermaidToWirepulse(raw, {
-          title: parsedName.name.replace(/[-_]+/g, " "),
-        });
+    const convert = isCompose ? convertComposeWithWarnings : convertMermaidWithWarnings;
+    const { source: wpSource, warnings } = convert(raw, {
+      title: parsedName.name.replace(/[-_]+/g, " "),
+    });
+    for (const w of warnings) {
+      console.error(`${fmt("33", `Warn (line ${w.line}):`)} ${w.message}`);
+      if (w.source) console.error(`    ${w.source}`);
+    }
+    if (values.strict && warnings.length > 0) {
+      console.error(`${fmt("31", "Error:")} ${warnings.length} import warning(s) with --strict; ${outWp} not written.`);
+      process.exit(1);
+    }
     const outDir = path.dirname(outWp);
     if (outDir && !fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(outWp, wpSource, "utf8");

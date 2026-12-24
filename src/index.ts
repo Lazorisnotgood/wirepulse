@@ -62,9 +62,14 @@ export * from "./types.js";
 export { ICONS, ICON_NAMES, getIconMarkup } from "./icons.js";
 export { THEMES, THEME_NAMES, ACCENTS, ACCENT_NAMES, buildThemeCss } from "./themes.js";
 export { parseDiagram, updateNodeGridInSource } from "./parser.js";
-export { convertMermaidToWirepulse, isMermaidSource } from "./mermaid.js";
+export {
+  convertMermaidToWirepulse,
+  convertMermaidWithWarnings,
+  isMermaidSource,
+} from "./mermaid.js";
 export {
   convertComposeToWirepulse,
+  convertComposeWithWarnings,
   isDockerComposeSource,
   parseDockerCompose,
 } from "./compose.js";

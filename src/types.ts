@@ -77,6 +77,18 @@ export interface ParseError {
   message: string;
 }
 
+/** Input construct that an importer skipped or could not convert faithfully. */
+export interface ImportWarning extends ParseError {
+  /** Offending input line, trimmed. */
+  source?: string;
+}
+
+export interface ImportResult {
+  /** Converted `.wp` DSL source. */
+  source: string;
+  warnings: ImportWarning[];
+}
+
 export interface ParseResult {
   spec: DiagramSpec;
   errors: ParseError[];

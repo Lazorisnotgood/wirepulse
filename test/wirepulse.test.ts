@@ -7,7 +7,9 @@ import { describe, it } from "node:test";
 import {
   compileDiagram,
   convertComposeToWirepulse,
+  convertComposeWithWarnings,
   convertMermaidToWirepulse,
+  convertMermaidWithWarnings,
   extractSourceFromSvg,
   generateWirepulseFromSnapshot,
   handleMcpRequest,
@@ -852,5 +854,111 @@ b -> c
     assert.ok(a.y + a.height < c.y);
     assert.ok(b.y + b.height < c.y);
     assert.equal(validateSvg(renderSvg(spec)).valid, true);
+  });
+});
+
+describe("import warnings", () => {
+  const lossyMermaid = [
+    "%% comment",
+    "flowchart LR",
+    "",
+    "  A[Web] --> B[API] %% trailing comment",
+    "  classDef hot fill:#f00",
+    "  A --o B",
+    "  A --> B --> C",
+  ].join("\n");
+
+  it("reports skipped Mermaid lines without changing the output", () => {
+    const { source, warnings } = convertMermaidWithWarnings(lossyMermaid);
+    assert.equal(source, convertMermaidToWirepulse(lossyMermaid));
+    assert.deepEqual(warnings.map((w) => w.line), [5, 6, 7]);
+    assert.equal(warnings[0].source, "classDef hot fill:#f00");
+    assert.match(warnings[2].message, /Chained/);
+  });
+
+  it("stays silent for clean Mermaid input", () => {
+    const clean = [
+      "%% comment",
+      "graph TD",
+      "",
+      "subgraph data [Data]",
+      "  db[(Postgres)]",
+      "end",
+      'A["a --> b"] -->|x --- y| db',
+      "A -- reads --> db",
+      "A & B -.-> db",
+    ].join("\n");
+    assert.deepEqual(convertMermaidWithWarnings(clean).warnings, []);
+  });
+
+  it("reports lossy Compose constructs with line numbers", () => {
+    const compose = [
+      "services:",
+      "  api:",
+      "    image: node",
+      "    links:",
+      "      - db",
+      "    depends_on:",
+      "      db:",
+      "        condition: service_healthy",
+      "      ghost:",
+      "        condition: service_started",
+      "  db:",
+      "    image: postgres",
+      '    ports: ["5432:5432"]',
+    ].join("\n");
+    const { source, warnings } = convertComposeWithWarnings(compose);
+    assert.equal(source, convertComposeToWirepulse(compose));
+    assert.deepEqual(warnings.map((w) => w.line), [4, 8, 9, 13]);
+    assert.match(warnings[1].message, /condition/);
+  });
+
+  it("stays silent for a clean Compose file", () => {
+    const compose = [
+      "version: '3'",
+      "services:",
+      "  api:",
+      "    image: node",
+      "    restart: always",
+      "    environment:",
+      "      - A=1",
+      "    depends_on: [db]",
+      "    networks: [back]",
+      "  db:",
+      "    image: postgres",
+      "networks:",
+      "  back:",
+    ].join("\n");
+    assert.equal(convertComposeWithWarnings(compose).warnings.length, 0);
+  });
+
+  it("CLI import prints warnings and honours --strict", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wirepulse-strict-"));
+    const cli = (...args: string[]) =>
+      spawnSync(process.execPath, [path.resolve("dist/cli.js"), ...args], { encoding: "utf8" });
+    try {
+      const lossy = path.join(dir, "lossy.mmd");
+      const clean = path.join(dir, "clean.mmd");
+      const out = path.join(dir, "out.wp");
+      fs.writeFileSync(lossy, lossyMermaid, "utf8");
+      fs.writeFileSync(clean, "flowchart LR\n  A --> B\n", "utf8");
+
+      const loose = cli("import", lossy, "-o", out);
+      assert.equal(loose.status, 0);
+      assert.match(loose.stderr, /line 5/);
+      assert.ok(fs.existsSync(out));
+
+      fs.rmSync(out);
+      const strict = cli("import", lossy, "-o", out, "--strict");
+      assert.equal(strict.status, 1);
+      assert.match(strict.stderr, /line 5/);
+      assert.equal(fs.existsSync(out), false);
+
+      const ok = cli("import", clean, "-o", out, "--strict");
+      assert.equal(ok.status, 0);
+      assert.equal(ok.stderr, "");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

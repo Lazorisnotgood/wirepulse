@@ -85,7 +85,7 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
       };
     }
     async function apiImportMermaid(mermaidText) {
-      return { source: WP.convertMermaidToWirepulse(mermaidText) };
+      return WP.convertMermaidWithWarnings(mermaidText);
     }
     async function apiAnalyzeRepo(repoInput) {
       return await WP.analyzeGitHubRepo(repoInput);
@@ -766,6 +766,7 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
     let zoom = 1;
     let renderTimer = null;
     let ghPreviewMode = 'dark';
+    let importWarnings = [];
 
     document.getElementById('version-tag').textContent = 'v' + BOOT.version;
     if (BOOT.fileName) {
@@ -845,14 +846,12 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
         svgContainer.innerHTML = data.previewSvg || currentSvg;
         attachNodeDragHandlers();
 
-        if (data.errors && data.errors.length > 0) {
-          errorsPanel.innerHTML = data.errors
-            .map((e) => 'Line ' + e.line + ': ' + e.message)
-            .join('<br/>');
-          errorsPanel.classList.add('visible');
-        } else {
-          errorsPanel.classList.remove('visible');
-        }
+        const diagnostics = (data.errors || [])
+          .map((e) => 'Line ' + e.line + ': ' + e.message)
+          .concat(importWarnings.map((w) => 'Import warning, Mermaid line ' + w.line + ': ' + w.message));
+        errorsPanel.textContent = diagnostics.join(String.fromCharCode(10));
+        errorsPanel.style.whiteSpace = 'pre-line';
+        errorsPanel.classList.toggle('visible', diagnostics.length > 0);
 
         const val = data.validation;
         if (val && val.githubSafe) {
@@ -933,7 +932,10 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
     }
 
     // Event listeners
-    editor.addEventListener('input', scheduleRender);
+    editor.addEventListener('input', () => {
+      importWarnings = [];
+      scheduleRender();
+    });
     themeSelect.addEventListener('change', renderNow);
     speedSelect.addEventListener('change', renderNow);
 
@@ -941,6 +943,7 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
       const tpl = BOOT.templates.find((t) => t.id === templateSelect.value);
       if (tpl) {
         editor.value = tpl.source;
+        importWarnings = [];
         themeSelect.value = '';
         renderNow();
         showToast('Loaded template: ' + tpl.name);
@@ -974,6 +977,7 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
         const res = await apiAnalyzeRepo(val);
         if (res && res.source) {
           editor.value = res.source;
+          importWarnings = [];
           themeSelect.value = '';
           repoModal.classList.remove('open');
           await renderNow();
@@ -1004,15 +1008,21 @@ export function buildStudioHtml(opts: StudioHtmlOptions): string {
       if (e.target === mermaidModal) mermaidModal.classList.remove('open');
     });
     document.getElementById('btn-mermaid-convert').onclick = async () => {
-      const raw = mermaidInput.value.trim();
-      if (!raw) return;
+      // Untrimmed, so warning line numbers match what was pasted.
+      const raw = mermaidInput.value;
+      if (!raw.trim()) return;
       const converted = await apiImportMermaid(raw);
       if (converted.source) {
         editor.value = converted.source;
+        importWarnings = converted.warnings || [];
         themeSelect.value = '';
         mermaidModal.classList.remove('open');
         await renderNow();
-        showToast('Converted Mermaid → animated wirepulse SVG!');
+        showToast(
+          importWarnings.length
+            ? 'Converted with ' + importWarnings.length + ' import warning(s)'
+            : 'Converted Mermaid → animated wirepulse SVG!'
+        );
       }
     };
 
