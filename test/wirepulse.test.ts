@@ -24,7 +24,15 @@ import {
   TEMPLATES,
   updateNodeGridInSource,
   validateSvg,
+  analyzeGitHubRepo,
+  collectWorkspacePackages,
+  discoverWorkspaceDirs,
+  matchWorkspaceGlob,
+  parsePnpmWorkspaceYaml,
+  resolveWorkspaceGlobs,
 } from "../src/index.js";
+import type { WorkspacePackage } from "../src/index.js";
+import { buildLocalSnapshot } from "../src/repo-local.js";
 import {
   estimateTextWidth,
   measureNode,
@@ -957,6 +965,207 @@ describe("import warnings", () => {
       const ok = cli("import", clean, "-o", out, "--strict");
       assert.equal(ok.status, 0);
       assert.equal(ok.stderr, "");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Monorepo workspaces (v0.6.0)", () => {
+  const pkg = (dir: string, name: string, extra: Partial<WorkspacePackage> = {}): WorkspacePackage => ({ dir, name, ...extra });
+  const nodeLines = (wp: string) => wp.split("\n").filter((l) => l.startsWith("node "));
+  const clean = (wp: string) => {
+    const compiled = compileDiagram(wp);
+    assert.deepEqual(compiled.errors, []);
+    assert.equal(validateSvg(compiled.svg).githubSafe, true);
+  };
+
+  /** Offline GitHub: `manifests` maps repo paths to file contents. */
+  const fakeGitHub = (manifests: Record<string, string>, opts: { truncated?: boolean; status?: number } = {}) => {
+    const calls: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.startsWith("https://api.github.com/")) {
+        if (opts.status) return new Response("{}", { status: opts.status });
+        if (!url.includes("/git/trees/")) return Response.json({ name: "mono", default_branch: "main" });
+        const filler = Array.from({ length: 700 }, (_, i) => ({ path: `a-filler/f${i}.txt` }));
+        const tree = [...filler, ...Object.keys(manifests).map((path) => ({ path }))];
+        return Response.json({ tree, truncated: opts.truncated });
+      }
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active--;
+      const body = manifests[url.split("/main/")[1]];
+      return body === undefined ? new Response("", { status: 404 }) : new Response(body);
+    }) as typeof fetch;
+    return { fetchImpl, calls, peak: () => peak };
+  };
+
+  it("parses pnpm-workspace.yaml and matches globs", () => {
+    const yaml = [
+      "# root",
+      "packages:",
+      "  - 'apps/*' # apps",
+      '  - "packages/**"',
+      "",
+      "  - !**/test/**",
+      "catalog:",
+      "  - ignored/*",
+    ].join("\n");
+    assert.deepEqual(parsePnpmWorkspaceYaml(yaml), ["apps/*", "packages/**", "!**/test/**"]);
+    assert.deepEqual(parsePnpmWorkspaceYaml(`packages: [a, "b", 'c/*'] # x`), ["a", "b", "c/*"]);
+    assert.deepEqual(parsePnpmWorkspaceYaml("catalog:\n  react: 1\n"), []);
+
+    assert.equal(matchWorkspaceGlob("apps/*", "apps/web"), true);
+    assert.equal(matchWorkspaceGlob("./apps/*/", "apps/web"), true);
+    assert.equal(matchWorkspaceGlob("apps/*", "apps/web/sub"), false);
+    assert.equal(matchWorkspaceGlob("packages/**", "packages"), true);
+    assert.equal(matchWorkspaceGlob("packages/**", "packages/a/b"), true);
+    assert.equal(matchWorkspaceGlob("pkg.s/*", "pkgxs/a"), false);
+
+    const files = ["package.json", "apps/web/package.json", "packages/a/package.json", "packages/a/test/fx/package.json"];
+    assert.deepEqual(discoverWorkspaceDirs(files, ["apps/*", "packages/**", "!**/test/**"]), ["apps/web", "packages/a"]);
+  });
+
+  it("draws apps and packages from npm, Yarn and pnpm declarations", async () => {
+    assert.deepEqual(resolveWorkspaceGlobs({ workspaces: ["x/*"] }, "packages:\n  - y/*\n"), ["y/*"]);
+    const manifests = {
+      "apps/web/package.json": JSON.stringify({ name: "web", dependencies: { "@acme/ui": "*", next: "1" } }),
+      "packages/ui/package.json": JSON.stringify({ name: "@acme/ui" }),
+    };
+    const variants: Array<Record<string, string>> = [
+      { "package.json": JSON.stringify({ workspaces: ["apps/*", "packages/*"] }) },
+      { "package.json": JSON.stringify({ workspaces: { packages: ["apps/*", "packages/*"] } }) },
+      { "package.json": "{}", "pnpm-workspace.yaml": "packages:\n  - apps/*\n  - packages/*\n" },
+    ];
+    for (const root of variants) {
+      const gh = fakeGitHub({ ...root, ...manifests });
+      const { source } = await analyzeGitHubRepo("acme/mono", { fetchImpl: gh.fetchImpl });
+      assert.match(source, /group apps "Applications" color=cyan/);
+      assert.match(source, /group packages "Packages" color=violet/);
+      assert.match(source, /web -> ui "uses" flow=packet/);
+      clean(source);
+    }
+  });
+
+  it("uses the folder convention only for two or more packages", async () => {
+    const two = fakeGitHub({
+      "packages/a/package.json": '{"name":"a"}',
+      "packages/b/package.json": '{"name":"b"}',
+    });
+    assert.match((await analyzeGitHubRepo("acme/mono", { fetchImpl: two.fetchImpl })).source, /Monorepo Architecture/);
+
+    const one = fakeGitHub({ "packages/a/package.json": '{"name":"a"}' });
+    assert.match((await analyzeGitHubRepo("acme/mono", { fetchImpl: one.fetchImpl })).source, /System Architecture/);
+    assert.equal(one.calls.some((url) => url.includes("packages/a")), false);
+  });
+
+  it("leaves single-package output unchanged and honors workspaces: false", () => {
+    const base = { name: "solo", files: ["src/index.ts"], packageJson: { name: "solo", dependencies: { express: "5" } } };
+    const expected = generateWirepulseFromSnapshot(base);
+    const workspacePackages = [pkg("packages/a", "a"), pkg("packages/b", "b")];
+    assert.equal(generateWirepulseFromSnapshot({ ...base, workspacePackages: [workspacePackages[0]] }), expected);
+    assert.equal(generateWirepulseFromSnapshot({ ...base, workspacePackages }, { workspaces: false }), expected);
+    assert.notEqual(generateWirepulseFromSnapshot({ ...base, workspacePackages }), expected);
+  });
+
+  it("caps reads, concurrency and visible nodes", async () => {
+    const dirs = Array.from({ length: 30 }, (_, i) => `packages/p${String(i).padStart(2, "0")}`);
+    let reads = 0;
+    let active = 0;
+    let peak = 0;
+    const { packages, omitted } = await collectWorkspacePackages(
+      dirs,
+      async (file) => {
+        reads++;
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        active--;
+        return JSON.stringify({ name: file.split("/")[1] });
+      },
+      { limit: 12, concurrency: 4 }
+    );
+    assert.equal(reads, 12);
+    assert.ok(peak <= 4);
+    assert.equal(omitted, 18);
+
+    const wp = generateWirepulseFromSnapshot({ name: "big", files: [], workspacePackages: packages, omittedWorkspaces: omitted });
+    assert.equal(nodeLines(wp).filter((l) => !l.startsWith("node more ")).length, 10);
+    assert.match(wp, /node more "\+20 packages"/);
+    assert.match(wp, /subtitle: 30 packages/);
+    clean(wp);
+  });
+
+  it("keeps two API calls, tolerates truncated trees and preserves the 403 message", async () => {
+    const manifests: Record<string, string> = { "package.json": "{}" };
+    for (let i = 0; i < 20; i++) manifests[`packages/p${i}/package.json`] = JSON.stringify({ name: `p${i}` });
+    const gh = fakeGitHub(manifests, { truncated: true });
+    const { source } = await analyzeGitHubRepo("acme/mono", { fetchImpl: gh.fetchImpl });
+    assert.equal(gh.calls.filter((url) => url.startsWith("https://api.github.com/")).length, 2);
+    assert.equal(gh.calls.filter((url) => /packages\/p\d+\/package\.json$/.test(url)).length, 12);
+    assert.ok(gh.peak() <= 4);
+    assert.ok(source.startsWith("# Note: GitHub truncated"));
+    clean(source);
+
+    const limited = fakeGitHub({}, { status: 403 });
+    await assert.rejects(analyzeGitHubRepo("acme/mono", { fetchImpl: limited.fetchImpl }), /rate limit reached \(60 req\/hr\)/);
+  });
+
+  it("keeps a monorepo stack card within six grouped nodes", () => {
+    const workspacePackages = Array.from({ length: 9 }, (_, i) =>
+      pkg(`packages/p${i}`, `p${i}`, i ? { dependencies: { p0: "*" } } : {})
+    );
+    const wp = generateWirepulseFromSnapshot({ name: "m", files: [], workspacePackages }, { preset: "stack-card" });
+    assert.equal(nodeLines(wp).length, 6);
+    assert.ok(nodeLines(wp).every((l) => l.includes("group=stack")));
+    assert.match(wp, /node more "\+4 packages"/);
+    assert.match(wp, /p1 -> p0 flow=dash/);
+    assert.match(wp, /speed: slow/);
+    clean(wp);
+  });
+
+  it("sanitizes scoped and reserved package names", () => {
+    const names = ["@acme/ui-kit", "node", "more", "edge", "@other/ui-kit", "9lives"];
+    const workspacePackages = names.map((name, i) =>
+      pkg(`apps/a${i}`, name, { dependencies: Object.fromEntries(names.map((n) => [n, "*"])) })
+    );
+    const wp = generateWirepulseFromSnapshot({ name: "m", files: [".github/workflows/ci.yml", "Dockerfile"], workspacePackages });
+    for (const id of ["ui_kit", "ui_kit_2", "pkg_node", "pkg_more", "pkg_edge", "pkg_9lives"]) {
+      assert.match(wp, new RegExp(`^node ${id} `, "m"));
+    }
+    assert.match(wp, /pkg_node -> ci "verify" flow=dash/);
+    assert.equal(wp.split("\n").filter((l) => / "(uses|dev)" /.test(l)).length, 16);
+    clean(wp);
+  });
+
+  it("is deterministic for shuffled file lists", async () => {
+    const files = ["apps/web/package.json", "packages/b/package.json", "packages/a/package.json", "Dockerfile"];
+    const build = async (list: string[]) => {
+      const dirs = discoverWorkspaceDirs(list, ["apps/*", "packages/*"]);
+      const { packages } = await collectWorkspacePackages(dirs, async (f) => JSON.stringify({ name: f.split("/")[1] }), {
+        limit: 12,
+        concurrency: 4,
+      });
+      return generateWirepulseFromSnapshot({ name: "m", files: list, workspacePackages: packages });
+    };
+    assert.equal(await build([...files].reverse()), await build(files));
+  });
+
+  it("finds local workspace packages beyond the 400-file walk cap", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wirepulse-mono-"));
+    try {
+      fs.mkdirSync(path.join(dir, "a-filler"));
+      for (let i = 0; i < 450; i++) fs.writeFileSync(path.join(dir, "a-filler", `f${i}.txt`), "");
+      for (const name of ["core", "build", "ui"]) {
+        fs.mkdirSync(path.join(dir, "packages", name), { recursive: true });
+        fs.writeFileSync(path.join(dir, "packages", name, "package.json"), JSON.stringify({ name }));
+      }
+      const snapshot = await buildLocalSnapshot(dir);
+      assert.deepEqual(snapshot.workspacePackages?.map((p) => p.name), ["build", "core", "ui"]);
+      clean(generateWirepulseFromSnapshot(snapshot));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

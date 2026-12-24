@@ -23,6 +23,7 @@ const browserModules = [
   "themes.js",
   "types.js",
   "validator.js",
+  "workspaces.js",
 ];
 
 for (const file of browserModules) {

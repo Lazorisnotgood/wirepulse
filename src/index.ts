@@ -79,6 +79,15 @@ export {
   parseGitHubRepoRef,
 } from "./repo-analyzer.js";
 export type { RepoGenerateOptions, RepoPreset } from "./repo-analyzer.js";
+export {
+  collectWorkspacePackages,
+  describeWorkspaceSource,
+  discoverWorkspaceDirs,
+  matchWorkspaceGlob,
+  parsePnpmWorkspaceYaml,
+  resolveWorkspaceGlobs,
+} from "./workspaces.js";
+export type { WorkspacePackage } from "./workspaces.js";
 export { layoutDiagram } from "./layout.js";
 export { renderSvg } from "./renderer.js";
 export { validateSvg } from "./validator.js";
