@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -215,7 +216,70 @@ a -> b "x & y"
   });
 });
 
+function studioToken(html: string): string {
+  const token = html.match(/"apiToken":"([0-9a-f]{64})"/)?.[1];
+  assert.ok(token, "Studio HTML is missing the session token");
+  return token;
+}
+
+/** node:http instead of fetch, so tests can forge Host and Origin. */
+function rawRequest(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body?: string
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
 describe("Studio HTTP server", () => {
+  it("only lets its own page write to disk (CSRF / DNS rebinding)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wp-studio-"));
+    const filePath = path.join(dir, "diagram.wp");
+    fs.writeFileSync(filePath, "original", "utf8");
+    const studio = await startStudioServer({ port: 0, version: "0.1.0", filePath });
+    try {
+      const token = studioToken(await (await fetch(studio.url)).text());
+      const valid = {
+        Origin: studio.url,
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Wirepulse-Token": token,
+      };
+      const save = (headers: Record<string, string>) =>
+        rawRequest(`${studio.url}/api/save`, "POST", headers, JSON.stringify({ source: "changed" }));
+
+      const { "X-Wirepulse-Token": _, ...noToken } = valid;
+      const attacks: Array<[string, Record<string, string>]> = [
+        ["foreign Origin", { ...valid, Origin: "https://evil.test" }],
+        ["opaque Origin", { ...valid, Origin: "null" }],
+        ["text/plain", { ...valid, "Content-Type": "text/plain" }],
+        ["form post", { ...valid, "Content-Type": "application/x-www-form-urlencoded" }],
+        ["no token", noToken],
+        ["wrong token", { ...valid, "X-Wirepulse-Token": "0".repeat(64) }],
+        ["rebound Host", { ...valid, Host: "evil.test", Origin: "http://evil.test" }],
+      ];
+      for (const [name, headers] of attacks) {
+        assert.equal(await save(headers), 403, name);
+        assert.equal(fs.readFileSync(filePath, "utf8"), "original", name);
+      }
+      // The page itself must not be readable through a rebound name, or the token leaks.
+      assert.equal(await rawRequest(studio.url, "GET", { Host: "evil.test" }), 403);
+
+      assert.equal(await save(valid), 200);
+      assert.equal(fs.readFileSync(filePath, "utf8"), "changed");
+    } finally {
+      await studio.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("serves studio HTML and responds cleanly to /api/health, /api/render, and /api/move-node", async () => {
     const studio = await startStudioServer({ port: 0, version: "0.1.0" });
     try {
@@ -230,9 +294,14 @@ describe("Studio HTTP server", () => {
       const health = (await healthRes.json()) as { ok: boolean };
       assert.equal(health.ok, true);
 
+      const headers = {
+        "Content-Type": "application/json",
+        "X-Wirepulse-Token": studioToken(html),
+      };
+
       const renderRes = await fetch(`${studio.url}/api/render`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           source: TEMPLATES[0].source,
           previewMode: "dark",
@@ -250,7 +319,7 @@ describe("Studio HTTP server", () => {
 
       const moveRes = await fetch(`${studio.url}/api/move-node`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           source: TEMPLATES[0].source,
           nodeId: "agent",
